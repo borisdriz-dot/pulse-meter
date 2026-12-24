@@ -1,1 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pulse Meter v1.0</title>
+  <style>
+    body {
+      background: #111;
+      color: white;
+      font-family: Arial, sans-serif;
+      text-align: center;
+      padding: 20px;
+    }
+    button {
+      background: #e53935;
+      color: white;
+      border: none;
+      border-radius: 12px;
+      padding: 18px 30px;
+      font-size: 20px;
+    }
+    video {
+      width: 100%;
+      max-width: 320px;
+      border-radius: 12px;
+      margin-top: 20px;
+    }
+  </style>
+</head>
+<body>
+  <h1>Pulse Meter</h1>
+  <p>Camera and Flash Test</p>
+  <button id="start">Start Camera</button>
+  <p id="status">Ready</p>
+  <video id="video" autoplay playsinline muted></video>
 
+  <script>
+    const button = document.getElementById("start");
+    const video = document.getElementById("video");
+    const status = document.getElementById("status");
+
+    let stream;
+    let timer;
+
+    function stopCamera() {
+      clearTimeout(timer);
+      if (stream) {
+        stream.getTracks().forEach(track => track.stop());
+      }
+      stream = null;
+      video.srcObject = null;
+      button.textContent = "Start Camera";
+      status.textContent = "Camera stopped";
+    }
+
+    button.onclick = async () => {
+      if (stream) {
+        stopCamera();
+        return;
+      }
+
+      button.disabled = true;
+
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: "environment" },
+          audio: false
+        });
+
+        video.srcObject = stream;
+        const track = stream.getVideoTracks()[0];
+
+        button.textContent = "Stop Camera";
+        timer = setTimeout(stopCamera, 20000);
+
+        try {
+          await track.applyConstraints({
+            advanced: [{ torch: true }]
+          });
+          status.textContent = "Camera active. Check flash.";
+        } catch {
+          status.textContent = "Camera active. Flash unavailable.";
+        }
+      } catch (error) {
+        stopCamera();
+        status.textContent = error.message;
+      } finally {
+        button.disabled = false;
+      }
+    };
+
+    window.addEventListener("pagehide", stopCamera);
+  </script>
+</body>
+</html>
