@@ -278,13 +278,30 @@ function finish(s) {
     Math.abs(a.bpm-c.bpm) <= 8 &&
     corr >= 0.5;
 
-  if (valid) {
-    bpmDisplay.textContent = a.bpm;
-    status.textContent = "Measurement complete.";
-  } else {
-    status.textContent =
-      "Unstable pulse signal. Keep still and try again.";
-  }
+ if (valid) {
+  bpmDisplay.textContent = a.bpm;
+  status.textContent = "Measurement complete.";
+} else {
+  status.textContent = "Unstable pulse signal.";
+}
+
+status.style.whiteSpace = "pre-line";
+
+status.textContent +=
+  "\n\nSIGNAL DIAGNOSTICS" +
+  "\nAmplitude: " + amplitude.toFixed(3) +
+  " (min 0.12)" +
+  "\nSignal quality: " + a.score.toFixed(3) +
+  " (min 0.35)" +
+  "\nFirst half quality: " + b.score.toFixed(3) +
+  "\nSecond half quality: " + c.score.toFixed(3) +
+  "\nCandidate BPM: " + a.bpm +
+  "\nFirst half BPM: " + b.bpm +
+  "\nSecond half BPM: " + c.bpm +
+  "\nCorrelation: " + corr.toFixed(3) +
+  " (min 0.50)" +
+  "\nContact: " +
+  (100 * s.good / samples.length).toFixed(1) + "%";
 }
 
 function schedule(s) {
