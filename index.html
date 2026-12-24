@@ -181,7 +181,7 @@ function stop(message) {
 
   if (s) {
     clearTimeout(s.timer);
-
+s.contactIndicator?.remove();
     if (s.frame != null) {
       if (video.cancelVideoFrameCallback) {
         video.cancelVideoFrameCallback(s.frame);
@@ -381,7 +381,39 @@ function capture(now, s) {
 
     r /= 576;
     g /= 576;
+const contactOK =
+  r > 50 && r > g * 1.1 &&
+  g > 4 && g < 250;
 
+s.contactWindow ??= [];
+s.contactWindow.push({ t: elapsed, ok: contactOK });
+
+while (s.contactWindow[0].t < elapsed - 1) {
+  s.contactWindow.shift();
+}
+
+if (!s.contactIndicator) {
+  s.contactIndicator = document.createElement("p");
+  button.insertAdjacentElement(
+    "afterend", s.contactIndicator
+  );
+}
+
+const percent = 100 *
+  s.contactWindow.filter(v => v.ok).length /
+  s.contactWindow.length;
+
+const ready = elapsed - s.contactWindow[0].t >= 0.8;
+
+s.contactIndicator.style.color =
+  !ready ? "#eab308" :
+  percent >= 90 ? "#22c55e" : "#ef4444";
+
+s.contactIndicator.textContent =
+  (!ready ? "Checking contact..." :
+  percent >= 90 ? "Good contact" :
+  "Adjust finger position") +
+  " | " + percent.toFixed(0) + "%";
     if (elapsed >= 8) {
       s.samples.push({ t: elapsed, g });
 
