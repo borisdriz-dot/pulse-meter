@@ -419,7 +419,25 @@ button.onclick = async () => {
     if (active !== s) return;
 
     const track = stream.getVideoTracks()[0];
+const devices = await navigator.mediaDevices.enumerateDevices();
 
+const cameras = devices.filter(
+  d => d.kind === "videoinput"
+);
+
+let cameraInfo = document.getElementById("cameraInfo");
+
+if (!cameraInfo) {
+  cameraInfo = document.createElement("p");
+  cameraInfo.id = "cameraInfo";
+  cameraInfo.style.whiteSpace = "pre-line";
+  button.insertAdjacentElement("afterend", cameraInfo);
+}
+
+cameraInfo.textContent =
+  "Active camera: " + track.label +
+  "\n\nAvailable cameras:\n" +
+  cameras.map(d => d.label).join("\n");
     await track.applyConstraints({
       advanced: [{ torch: true }]
     });
