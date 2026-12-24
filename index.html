@@ -372,7 +372,7 @@ function capture(now, s) {
     r /= 576;
     g /= 576;
 
-    if (elapsed >= 3) {
+    if (elapsed >= 8) {
       s.samples.push({ t: elapsed, g });
 
       if (r > 50 && r > g * 1.1 &&
@@ -387,15 +387,15 @@ function capture(now, s) {
     }
   }
 
-  if (elapsed >= 23) {
+  if (elapsed >= 28) {
     finish(s);
     return;
   }
 
-  status.textContent = elapsed < 3
+  status.textContent = elapsed < 8
     ? "Keep your finger still..."
     : "Measuring... " +
-      Math.ceil(23-elapsed) + " sec";
+      Math.ceil(28-elapsed) + " sec";
 
   schedule(s);
 }
@@ -460,7 +460,7 @@ stream = await navigator.mediaDevices.getUserMedia({
 
     s.timer = setTimeout(() => {
       if (active === s) stop("Measurement timed out.");
-    }, 30000);
+    }, 40000);
 
     await video.play();
 
