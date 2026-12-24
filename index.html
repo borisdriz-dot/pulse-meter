@@ -1,96 +1,433 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Pulse Meter v1.0</title>
-  <style>
-    body {
-      background: #111;
-      color: white;
-      font-family: Arial, sans-serif;
-      text-align: center;
-      padding: 20px;
-    }
-    button {
-      background: #e53935;
-      color: white;
-      border: none;
-      border-radius: 12px;
-      padding: 18px 30px;
-      font-size: 20px;
-    }
-    video {
-      width: 100%;
-      max-width: 320px;
-      border-radius: 12px;
-      margin-top: 20px;
-    }
-  </style>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pulse Meter v1.0</title>
+<style>
+body {
+  background: #111;
+  color: white;
+  font-family: Arial, sans-serif;
+  text-align: center;
+  padding: 20px;
+}
+h1 { font-size: 36px; }
+#bpm {
+  font-size: 80px;
+  color: #ef4444;
+  font-weight: bold;
+  margin: 20px 0 0;
+}
+button {
+  background: #e53935;
+  color: white;
+  border: none;
+  border-radius: 12px;
+  padding: 18px 30px;
+  font-size: 20px;
+  margin: 20px 0;
+}
+canvas {
+  width: 100%;
+  max-width: 400px;
+  background: #1b1b1b;
+  border-radius: 12px;
+}
+video {
+  width: 90px;
+  border-radius: 10px;
+  margin-top: 15px;
+}
+#status { min-height: 48px; }
+small { color: #aaa; }
+</style>
 </head>
 <body>
-  <h1>Pulse Meter</h1>
-  <p>Camera and Flash Test</p>
-  <button id="start">Start Camera</button>
-  <p id="status">Ready</p>
-  <video id="video" autoplay playsinline muted></video>
 
-  <script>
-    const button = document.getElementById("start");
-    const video = document.getElementById("video");
-    const status = document.getElementById("status");
+<h1>Pulse Meter</h1>
 
-    let stream;
-    let timer;
+<div id="bpm">--</div>
+<div>BPM</div>
 
-    function stopCamera() {
-      clearTimeout(timer);
-      if (stream) {
-        stream.getTracks().forEach(track => track.stop());
-      }
-      stream = null;
-      video.srcObject = null;
-      button.textContent = "Start Camera";
-      status.textContent = "Camera stopped";
+<button id="start">Start Measurement</button>
+
+<p id="status">
+  Place your fingertip over the rear camera and flash.
+</p>
+
+<canvas id="graph" width="400" height="160"></canvas>
+<br>
+<video id="video" autoplay playsinline muted></video>
+
+<p><small>Experimental prototype. Not a medical device.</small></p>
+
+<script>
+const button = document.getElementById("start");
+const video = document.getElementById("video");
+const status = document.getElementById("status");
+const bpmDisplay = document.getElementById("bpm");
+
+const graph = document.getElementById("graph");
+const ctx = graph.getContext("2d");
+
+const sensor = document.createElement("canvas");
+sensor.width = 24;
+sensor.height = 24;
+
+const sc = sensor.getContext("2d", {
+  willReadFrequently: true
+});
+
+const FS = 20;
+let active = null;
+
+function mean(x) {
+  return x.reduce((a, b) => a + b, 0) / x.length;
+}
+
+function filter(x) {
+  function avg(i, r) {
+    let sum = 0, n = 0;
+    for (
+      let j = Math.max(0, i-r);
+      j <= Math.min(x.length-1, i+r);
+      j++
+    ) {
+      sum += x[j];
+      n++;
+    }
+    return sum / n;
+  }
+
+  return x.map((v, i) => avg(i, 1) - avg(i, 15));
+}
+
+function drawGraph(values) {
+  ctx.clearRect(0, 0, 400, 160);
+
+  ctx.strokeStyle = "#444";
+  ctx.beginPath();
+  ctx.moveTo(0, 80);
+  ctx.lineTo(400, 80);
+  ctx.stroke();
+
+  if (values.length < 2) return;
+
+  const data = filter(values.slice(-120));
+  const scale = Math.max(
+    0.5,
+    ...data.map(Math.abs)
+  );
+
+  ctx.strokeStyle = "#ef4444";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+
+  data.forEach((v, i) => {
+    const x = i * 400 / (data.length - 1);
+    const y = 80 - v * 65 / scale;
+
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  });
+
+  ctx.stroke();
+}
+
+function estimate(x) {
+  const m = mean(x);
+  const z = x.map(v => v - m);
+
+  const w = x.map((v, i) =>
+    0.5 - 0.5 * Math.cos(
+      2 * Math.PI * i / (x.length - 1)
+    )
+  );
+
+  const e = z.reduce(
+    (s, v, i) => s + w[i] * v * v, 0
+  );
+
+  const ws = w.reduce((a, b) => a + b, 0);
+  let best = { bpm: 0, score: 0 };
+
+  if (!e) return best;
+
+  for (let bpm = 40; bpm <= 200; bpm++) {
+    let c = 0, s = 0;
+
+    for (let i = 0; i < z.length; i++) {
+      const angle =
+        2 * Math.PI * bpm * i / (60 * FS);
+
+      c += w[i] * z[i] * Math.cos(angle);
+      s += w[i] * z[i] * Math.sin(angle);
     }
 
-    button.onclick = async () => {
-      if (stream) {
-        stopCamera();
-        return;
+    const score = 2 * (c*c + s*s) / (e * ws);
+
+    if (score > best.score) {
+      best = { bpm, score };
+    }
+  }
+
+  return best;
+}
+
+function stop(message) {
+  const s = active;
+  active = null;
+
+  if (s) {
+    clearTimeout(s.timer);
+
+    if (s.frame != null) {
+      if (video.cancelVideoFrameCallback) {
+        video.cancelVideoFrameCallback(s.frame);
+      } else {
+        cancelAnimationFrame(s.frame);
+      }
+    }
+
+    if (s.stream) {
+      s.stream.getTracks().forEach(t => t.stop());
+    }
+  }
+
+  video.srcObject = null;
+  button.disabled = false;
+  button.textContent = "Start Measurement";
+  status.textContent = message;
+}
+
+function finish(s) {
+  const samples = s.samples;
+
+  stop("Analyzing signal...");
+
+  if (samples.length < 290 ||
+      s.good / samples.length < 0.90) {
+    status.textContent =
+      "Weak signal. Adjust your finger and try again.";
+    return;
+  }
+
+  for (let i = 1; i < samples.length; i++) {
+    if (samples[i].t - samples[i-1].t > 0.25) {
+      status.textContent =
+        "Unstable camera signal. Try again.";
+      return;
+    }
+  }
+
+  const start = samples[0].t;
+  const end = samples[samples.length-1].t;
+  const values = [];
+
+  let j = 0;
+
+  for (let t = start; t < end; t += 1 / FS) {
+    while (
+      j < samples.length - 2 &&
+      samples[j+1].t < t
+    ) j++;
+
+    const a = samples[j];
+    const b = samples[j+1];
+
+    const f = (t - a.t) / (b.t - a.t);
+
+    values.push(a.g + f * (b.g - a.g));
+  }
+
+  if (values.length < 360) {
+    status.textContent = "Not enough data. Try again.";
+    return;
+  }
+
+  const p = filter(values);
+
+  const amplitude = Math.sqrt(
+    mean(p.map(v => v*v))
+  );
+
+  const a = estimate(p);
+  const mid = Math.floor(p.length / 2);
+  const b = estimate(p.slice(0, mid));
+  const c = estimate(p.slice(mid));
+
+  const lag = Math.round(60 * FS / a.bpm);
+
+  let xy = 0, xx = 0, yy = 0;
+
+  for (let i = lag; i < p.length; i++) {
+    xy += p[i] * p[i-lag];
+    xx += p[i] * p[i];
+    yy += p[i-lag] * p[i-lag];
+  }
+
+  const corr = xy / Math.sqrt(xx * yy);
+
+  const valid =
+    amplitude >= 0.12 &&
+    a.score >= 0.35 &&
+    b.score >= 0.25 &&
+    c.score >= 0.25 &&
+    Math.abs(a.bpm-b.bpm) <= 8 &&
+    Math.abs(a.bpm-c.bpm) <= 8 &&
+    corr >= 0.5;
+
+  if (valid) {
+    bpmDisplay.textContent = a.bpm;
+    status.textContent = "Measurement complete.";
+  } else {
+    status.textContent =
+      "Unstable pulse signal. Keep still and try again.";
+  }
+}
+
+function schedule(s) {
+  if (video.requestVideoFrameCallback) {
+    s.frame = video.requestVideoFrameCallback(
+      now => capture(now, s)
+    );
+  } else {
+    s.frame = requestAnimationFrame(
+      now => capture(now, s)
+    );
+  }
+}
+
+function capture(now, s) {
+  if (active !== s) return;
+
+  const elapsed = (now - s.started) / 1000;
+
+  if (video.readyState >= 2 &&
+      video.currentTime !== s.lastFrame) {
+
+    s.lastFrame = video.currentTime;
+
+    const w = video.videoWidth;
+    const h = video.videoHeight;
+    const size = Math.min(w, h) / 2;
+
+    sc.drawImage(
+      video,
+      (w-size)/2, (h-size)/2,
+      size, size, 0, 0, 24, 24
+    );
+
+    const data = sc.getImageData(0, 0, 24, 24).data;
+
+    let r = 0, g = 0;
+
+    for (let i = 0; i < data.length; i += 4) {
+      r += data[i];
+      g += data[i+1];
+    }
+
+    r /= 576;
+    g /= 576;
+
+    if (elapsed >= 3) {
+      s.samples.push({ t: elapsed, g });
+
+      if (r > 50 && r > g * 1.1 &&
+          g > 4 && g < 250) {
+        s.good++;
       }
 
-      button.disabled = true;
-
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: "environment" },
-          audio: false
-        });
-
-        video.srcObject = stream;
-        const track = stream.getVideoTracks()[0];
-
-        button.textContent = "Stop Camera";
-        timer = setTimeout(stopCamera, 20000);
-
-        try {
-          await track.applyConstraints({
-            advanced: [{ torch: true }]
-          });
-          status.textContent = "Camera active. Check flash.";
-        } catch {
-          status.textContent = "Camera active. Flash unavailable.";
-        }
-      } catch (error) {
-        stopCamera();
-        status.textContent = error.message;
-      } finally {
-        button.disabled = false;
+      if (now - s.lastDraw > 150) {
+        drawGraph(s.samples.map(v => v.g));
+        s.lastDraw = now;
       }
-    };
+    }
+  }
 
-    window.addEventListener("pagehide", stopCamera);
-  </script>
+  if (elapsed >= 23) {
+    finish(s);
+    return;
+  }
+
+  status.textContent = elapsed < 3
+    ? "Keep your finger still..."
+    : "Measuring... " +
+      Math.ceil(23-elapsed) + " sec";
+
+  schedule(s);
+}
+
+button.onclick = async () => {
+  if (active) {
+    stop("Measurement cancelled.");
+    return;
+  }
+
+  bpmDisplay.textContent = "--";
+  drawGraph([]);
+
+  const s = {
+    samples: [],
+    good: 0,
+    lastDraw: 0,
+    lastFrame: -1
+  };
+
+  active = s;
+  button.disabled = true;
+
+  try {
+    const stream =
+      await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "environment" },
+        audio: false
+      });
+
+    if (active !== s) {
+      stream.getTracks().forEach(t => t.stop());
+      return;
+    }
+
+    s.stream = stream;
+    video.srcObject = stream;
+
+    s.timer = setTimeout(() => {
+      if (active === s) stop("Measurement timed out.");
+    }, 30000);
+
+    await video.play();
+
+    if (active !== s) return;
+
+    const track = stream.getVideoTracks()[0];
+
+    await track.applyConstraints({
+      advanced: [{ torch: true }]
+    });
+
+    if (active !== s) return;
+
+    button.textContent = "Stop Measurement";
+    button.disabled = false;
+
+    s.started = performance.now();
+
+    schedule(s);
+
+  } catch (error) {
+    if (active === s) stop(error.message);
+  }
+};
+
+window.addEventListener("pagehide", () => {
+  stop("Measurement stopped.");
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) stop("Measurement stopped.");
+});
+</script>
 </body>
 </html>
