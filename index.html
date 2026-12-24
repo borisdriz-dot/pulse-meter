@@ -207,11 +207,21 @@ function finish(s) {
   stop("Analyzing signal...");
 
   if (samples.length < 290 ||
-      s.good / samples.length < 0.90) {
-    status.textContent =
-      "Weak signal. Adjust your finger and try again.";
-    return;
-  }
+    s.good / samples.length < 0.90) {
+
+  const contact = samples.length
+    ? 100 * s.good / samples.length : 0;
+
+  status.style.whiteSpace = "pre-line";
+
+  status.textContent =
+    "Weak signal. Adjust your finger and try again." +
+    "\n\nWEAK SIGNAL DEBUG" +
+    "\nFrames: " + samples.length + " (min 290)" +
+    "\nContact: " + contact.toFixed(1) + "% (min 90%)";
+
+  return;
+}
 
   for (let i = 1; i < samples.length; i++) {
     if (samples[i].t - samples[i-1].t > 0.25) {
