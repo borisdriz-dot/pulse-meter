@@ -302,6 +302,30 @@ status.textContent +=
   " (min 0.50)" +
   "\nContact: " +
   (100 * s.good / samples.length).toFixed(1) + "%";
+    status.textContent +=
+    "\n\nCORRELATION DEBUG" +
+    "\nFrames: " + samples.length +
+    "\nActual FPS: " +
+    ((samples.length - 1) / (end - start)).toFixed(1) +
+    "\nLag: " + lag;
+
+  for (let q = 0; q < 4; q++) {
+    const from = Math.floor(q * p.length / 4);
+    const to = Math.floor((q + 1) * p.length / 4);
+
+    let xy = 0, xx = 0, yy = 0;
+
+    for (let i = from + lag; i < to; i++) {
+      xy += p[i] * p[i - lag];
+      xx += p[i] * p[i];
+      yy += p[i - lag] * p[i - lag];
+    }
+
+    const qc = xy / Math.sqrt(xx * yy);
+
+    status.textContent +=
+      "\nSegment " + (q + 1) + ": " + qc.toFixed(3);
+  }
 }
 
 function schedule(s) {
