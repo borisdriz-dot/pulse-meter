@@ -396,11 +396,35 @@ button.onclick = async () => {
   button.disabled = true;
 
   try {
-    const stream =
-      await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "environment" },
-        audio: false
-      });
+    let stream = await navigator.mediaDevices.getUserMedia({
+  video: { facingMode: "environment" },
+  audio: false
+});
+
+if (active !== s) {
+  stream.getTracks().forEach(t => t.stop());
+  return;
+}
+
+s.stream = stream;
+
+const preferred = (await navigator.mediaDevices.enumerateDevices())
+  .find(d => d.kind === "videoinput" &&
+             d.label === "Back Camera");
+
+if (active !== s) return;
+
+if (!preferred?.deviceId) {
+  stop("Back Camera not found.");
+  return;
+}
+
+stream.getTracks().forEach(t => t.stop());
+
+stream = await navigator.mediaDevices.getUserMedia({
+  video: { deviceId: { exact: preferred.deviceId } },
+  audio: false
+});
 
     if (active !== s) {
       stream.getTracks().forEach(t => t.stop());
