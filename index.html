@@ -41,6 +41,8 @@ video {
 }
 #status { min-height: 48px; }
 small { color: #aaa; }
+#torchControl { display: block; margin: 12px auto; font-size: 18px; }
+#torchEnabled { width: 20px; height: 20px; vertical-align: middle; accent-color: #e53935; }
 </style>
 </head>
 <body>
@@ -50,12 +52,13 @@ small { color: #aaa; }
 <div id="bpm">--</div>
 <div>BPM</div>
 
+<label id="torchControl"><input id="torchEnabled" type="checkbox" checked> Flashlight</label>
 <button id="start">Start Measurement</button>
-<p><small>CSV diagnostic build v1</small></p>
+<p><small>CSV diagnostic build v2 • contact control</small></p>
 <button id="downloadDiagnostics" hidden>Download diagnostic CSV</button>
 
 <p id="status">
-  Place your fingertip over the rear camera and flash.
+  Place your fingertip over the active rear camera.
 </p>
 
 <canvas id="graph" width="400" height="160"></canvas>
@@ -70,6 +73,7 @@ const video = document.getElementById("video");
 const status = document.getElementById("status");
 const bpmDisplay = document.getElementById("bpm");
 const downloadDiagnostics = document.getElementById("downloadDiagnostics");
+const torchEnabled = document.getElementById("torchEnabled");
 
 const graph = document.getElementById("graph");
 const ctx = graph.getContext("2d");
@@ -83,28 +87,146 @@ const sc = sensor.getContext("2d", {
 });
 
 const FS = 20;
+const WARMUP_SECONDS = 8;
+const MEASUREMENT_SECONDS = 20;
+const CONTACT_STABLE_SECONDS = 0.65;
+const LOSS_CONFIRM_SECONDS = 0.12;
+const MOTION_LOOKBACK_SECONDS = 0.20;
+const SESSION_TIMEOUT_MS = 75000;
 let active = null;
 let lastDiagnostic = null;
+
+function initSession(useTorch) {
+  return {
+    samples: [], diagFrames: [], good: 0, measurementSeen: 0,
+    lastDraw: 0, lastFrame: -1, phase: "waiting",
+    attempt: 0, restartCount: 0, motionHistory: [],
+    stableSince: null, badSince: null,
+    warmupStart: null, measureStart: null,
+    torchRequested: useTorch, torchReported: null,
+    torchApplyStatus: "not requested yet"
+  };
+}
+
+// Experimental movement guard. Compare against RGB values ~200 ms earlier,
+// with absolute floors to avoid amplifying noise in dark channels.
+function contactStep(s, f) {
+  const { t, r, g, b } = f;
+  const basic = r > 50 && r > g * 1.1 && g > 4 && g < 250;
+  const h = s.motionHistory;
+  const frameGap = h.length > 0 && t - h[h.length - 1].t > 0.25;
+  while (h.length > 1 && h[1].t <= t - MOTION_LOOKBACK_SECONDS) h.shift();
+
+  let motionScore = 0;
+  if (!frameGap && h.length && t - h[0].t >= 0.15) {
+    const ref = h[0];
+    motionScore = Math.max(
+      Math.abs(r - ref.r) / Math.max(12, 0.12 * ref.r),
+      Math.abs(g - ref.g) / Math.max(7, 0.30 * ref.g),
+      Math.abs(b - ref.b) / Math.max(8, 0.25 * ref.b)
+    );
+  }
+  if (frameGap) h.length = 0;
+  h.push({ t, r, g, b });
+
+  const suspect = !basic || motionScore >= 1 || frameGap;
+  let event = "";
+  let lost = false;
+
+  if (s.phase === "waiting") {
+    if (suspect) s.stableSince = null;
+    else if (s.stableSince === null) s.stableSince = t;
+
+    if (s.stableSince !== null && t - s.stableSince >= CONTACT_STABLE_SECONDS) {
+      s.phase = "warmup";
+      s.warmupStart = t;
+      s.badSince = null;
+      s.attempt++;
+      event = "contact_acquired";
+    }
+  } else if (suspect) {
+    if (s.badSince === null) s.badSince = t;
+
+    if (frameGap || t - s.badSince >= LOSS_CONFIRM_SECONDS) {
+      // Never combine data collected before and after a confirmed interruption.
+      lost = true;
+      s.restartCount++;
+      s.phase = "waiting";
+      s.samples = [];
+      s.good = 0;
+      s.measurementSeen = 0;
+      s.analysis = null;
+      s.stableSince = null;
+      s.badSince = null;
+      s.warmupStart = null;
+      s.measureStart = null;
+      s.motionHistory = [];
+      event = frameGap ? "camera_frame_gap" :
+        !basic ? "contact_lost" : "movement_detected";
+    }
+  } else {
+    s.badSince = null;
+    if (s.phase === "warmup" && t - s.warmupStart >= WARMUP_SECONDS) {
+      s.phase = "measurement";
+      s.measureStart = t;
+      event = "measurement_started";
+    }
+  }
+
+  if (s.phase === "measurement") s.measurementSeen++;
+
+  return {
+    basic, suspect, motionScore, frameGap, event, lost,
+    contactOK: !suspect,
+    collect: !suspect && s.phase === "measurement"
+  };
+}
+
+async function configureTorch(track, s) {
+  try {
+    await track.applyConstraints({ advanced: [{ torch: s.torchRequested }] });
+    s.torchApplyStatus = "constraint requested";
+  } catch {
+    s.torchApplyStatus = "constraint unavailable";
+  }
+  const reported = track.getSettings?.().torch;
+  s.torchReported = typeof reported === "boolean" ? reported : null;
+  const requested = s.torchRequested ? "ON" : "OFF";
+  return "Flashlight requested: " + requested +
+    (s.torchReported === null ? " (not reported by browser)" :
+      " | reported: " + (s.torchReported ? "ON" : "OFF")) +
+    (s.torchApplyStatus === "constraint unavailable" ? " | control unavailable" : "");
+}
 
 // Export numerical camera averages only, never images or video.
 function makeDiagnosticCSV(s) {
   const rows = [[
     "row_type", "elapsed_s", "video_time_s", "phase",
     "red_mean", "green_mean", "blue_mean", "contact_ok",
-    "green_resampled", "green_filtered", "metric", "value"
+    "green_resampled", "green_filtered", "metric", "value",
+    "basic_contact_ok", "motion_score", "attempt", "event", "sample_collected"
   ]];
 
   const metric = (name, value) => {
-    rows.push(["summary", "", "", "", "", "", "", "", "", "", name, value ?? ""]);
+    rows.push(["summary", "", "", "", "", "", "", "", "", "", name, value ?? "", "", "", "", "", ""]);
   };
 
-  metric("schema_version", 1);
+  metric("schema_version", 2);
   metric("result", s.result);
   metric("camera", s.cameraLabel);
+  metric("torch_requested", s.torchRequested ? "on" : "off");
+  metric("torch_reported", s.torchReported === null ? "unavailable" : s.torchReported ? "on" : "off");
+  metric("torch_apply_status", s.torchApplyStatus);
+  metric("attempt_count", s.attempt);
+  metric("restart_count", s.restartCount);
+  metric("session_contact_percent", s.diagFrames.length ?
+    100 * s.diagFrames.filter(f => f.contactOK).length / s.diagFrames.length : "");
   metric("analysis_sample_rate_hz", FS);
   metric("captured_frames", s.diagFrames.length);
   metric("measurement_frames", s.samples.length);
-  metric("contact_percent", s.samples.length ? 100 * s.good / s.samples.length : "");
+  metric("measurement_seen_frames", s.measurementSeen);
+  metric("measurement_excluded_frames", s.measurementSeen - s.samples.length);
+  metric("contact_percent", s.measurementSeen ? 100 * s.good / s.measurementSeen : "");
   metric("actual_fps", s.samples.length > 1 ?
     (s.samples.length - 1) / (s.samples[s.samples.length - 1].t - s.samples[0].t) : "");
 
@@ -115,7 +237,8 @@ function makeDiagnosticCSV(s) {
   for (const f of s.diagFrames) {
     rows.push([
       "frame", f.t.toFixed(6), f.videoTime.toFixed(6),
-      f.phase, f.r, f.g, f.b, f.contactOK ? 1 : 0, "", "", "", ""
+      f.phase, f.r, f.g, f.b, f.contactOK ? 1 : 0, "", "", "", "",
+      f.basic ? 1 : 0, f.motionScore, f.attempt, f.event, f.collected ? 1 : 0
     ]);
   }
 
@@ -124,7 +247,8 @@ function makeDiagnosticCSV(s) {
     analysis.values.forEach((v, i) => {
       rows.push([
         "analysis_sample", (analysis.start + i / FS).toFixed(6),
-        "", "measurement", "", "", "", "", v, analysis.filtered?.[i] ?? "", "", ""
+        "", "measurement", "", "", "", "", v, analysis.filtered?.[i] ?? "", "", "",
+        "", "", s.attempt, "", ""
       ]);
     });
   }
@@ -261,8 +385,22 @@ s.contactIndicator?.remove();
 
   video.srcObject = null;
   button.disabled = false;
+  torchEnabled.disabled = false;
   button.textContent = "Start Measurement";
   status.textContent = message;
+}
+
+function publishDiagnostics(s) {
+  if (!s.diagFrames.length) return;
+  s.result = status.textContent.split("\n")[0];
+  s.finishedAt = new Date().toISOString().replace(/[:.]/g, "-");
+  lastDiagnostic = s;
+  downloadDiagnostics.hidden = false;
+}
+
+function stopAndExport(s, message) {
+  stop(message);
+  publishDiagnostics(s);
 }
 
 function finish(s) {
@@ -271,10 +409,7 @@ function finish(s) {
   } catch (error) {
     stop("Analysis error: " + error.message);
   } finally {
-    s.result = status.textContent.split("\n")[0];
-    s.finishedAt = new Date().toISOString().replace(/[:.]/g, "-");
-    lastDiagnostic = s;
-    downloadDiagnostics.hidden = false;
+    publishDiagnostics(s);
   }
 }
 
@@ -284,10 +419,10 @@ function analyze(s) {
   stop("Analyzing signal...");
 
   if (samples.length < 290 ||
-    s.good / samples.length < 0.90) {
+    s.good / s.measurementSeen < 0.90) {
 
-  const contact = samples.length
-    ? 100 * s.good / samples.length : 0;
+  const contact = s.measurementSeen
+    ? 100 * s.good / s.measurementSeen : 0;
 
   status.style.whiteSpace = "pre-line";
 
@@ -404,7 +539,7 @@ status.textContent +=
   "\nCorrelation: " + corr.toFixed(3) +
   " (min 0.50)" +
   "\nContact: " +
-  (100 * s.good / samples.length).toFixed(1) + "%";
+  (100 * s.good / s.measurementSeen).toFixed(1) + "%";
     status.textContent +=
     "\n\nCORRELATION DEBUG" +
     "\nFrames: " + samples.length +
@@ -477,77 +612,76 @@ function capture(now, s) {
     r /= 576;
     g /= 576;
     b /= 576;
-const contactOK =
-  r > 50 && r > g * 1.1 &&
-  g > 4 && g < 250;
+    const contact = contactStep(s, { t: elapsed, r, g, b });
 
     s.diagFrames.push({
-      t: elapsed,
-      videoTime: video.currentTime,
-      phase: elapsed < 8 ? "warmup" : "measurement",
-      r, g, b, contactOK
+      t: elapsed, videoTime: video.currentTime, phase: s.phase,
+      r, g, b, contactOK: contact.contactOK,
+      basic: contact.basic, motionScore: contact.motionScore,
+      attempt: s.attempt, event: contact.event, collected: contact.collect
     });
 
-s.contactWindow ??= [];
-s.contactWindow.push({ t: elapsed, ok: contactOK });
+    if (contact.lost) {
+      drawGraph([]);
+      s.lastDraw = now;
+    }
 
-while (s.contactWindow[0].t < elapsed - 1) {
-  s.contactWindow.shift();
-}
+    if (!s.contactIndicator) {
+      s.contactIndicator = document.createElement("p");
+      button.insertAdjacentElement("afterend", s.contactIndicator);
+      s.contactIndicator.setAttribute("aria-live", "polite");
+    }
 
-if (!s.contactIndicator) {
-  s.contactIndicator = document.createElement("p");
-  button.insertAdjacentElement(
-    "afterend", s.contactIndicator
-  );
-}
+    if (contact.suspect) {
+      s.contactIndicator.style.color = "#ef4444";
+      s.contactIndicator.textContent = contact.motionScore >= 1 ?
+        "Movement detected — hold still" : "Adjust finger position";
+    } else if (s.phase === "waiting") {
+      s.contactIndicator.style.color = "#eab308";
+      s.contactIndicator.textContent = "Checking stable contact...";
+    } else {
+      s.contactIndicator.style.color = "#22c55e";
+      s.contactIndicator.textContent = "Good contact";
+    }
 
-const percent = 100 *
-  s.contactWindow.filter(v => v.ok).length /
-  s.contactWindow.length;
-
-const ready = elapsed - s.contactWindow[0].t >= 0.8;
-
-s.contactIndicator.style.color =
-  !ready ? "#eab308" :
-  percent >= 90 ? "#22c55e" : "#ef4444";
-
-s.contactIndicator.textContent =
-  (!ready ? "Checking contact..." :
-  percent >= 90 ? "Good contact" :
-  "Adjust finger position") +
-  " | " + percent.toFixed(0) + "%";
-    if (elapsed >= 8) {
+    if (contact.collect) {
       s.samples.push({ t: elapsed, g });
-
-      if (r > 50 && r > g * 1.1 &&
-          g > 4 && g < 250) {
-        s.good++;
-      }
+      s.good++;
 
       if (now - s.lastDraw > 150) {
         drawGraph(s.samples.map(v => v.g));
         s.lastDraw = now;
       }
+
+      if (elapsed - s.measureStart >= MEASUREMENT_SECONDS) {
+        finish(s);
+        return;
+      }
+    }
+
+    if (contact.suspect) {
+      status.textContent = s.phase === "waiting" ?
+        (s.restartCount ? "Measurement reset. Reposition your finger." : "Place your finger on the camera.") :
+        "Measurement paused. Hold your finger still.";
+    } else if (s.phase === "waiting") {
+      status.textContent = s.restartCount ?
+        "Waiting for stable contact to restart." : "Place your finger on the camera.";
+    } else if (s.phase === "warmup") {
+      status.textContent = (s.restartCount ? "Restarting... " : "Keep your finger still... ") +
+        Math.max(0, Math.ceil(WARMUP_SECONDS - (elapsed - s.warmupStart))) + " sec";
+    } else {
+      status.textContent = "Measuring... " +
+        Math.max(0, Math.ceil(MEASUREMENT_SECONDS - (elapsed - s.measureStart))) +
+        " sec" + (s.restartCount ? " | restarted: " + s.restartCount : "");
     }
   }
-
-  if (elapsed >= 28) {
-    finish(s);
-    return;
-  }
-
-  status.textContent = elapsed < 8
-    ? "Keep your finger still..."
-    : "Measuring... " +
-      Math.ceil(28-elapsed) + " sec";
 
   schedule(s);
 }
 
 button.onclick = async () => {
   if (active) {
-    stop("Measurement cancelled.");
+    stopAndExport(active, "Measurement cancelled.");
     return;
   }
 
@@ -556,16 +690,11 @@ button.onclick = async () => {
   downloadDiagnostics.hidden = true;
   drawGraph([]);
 
-  const s = {
-    samples: [],
-    diagFrames: [],
-    good: 0,
-    lastDraw: 0,
-    lastFrame: -1
-  };
+  const s = initSession(torchEnabled.checked);
 
   active = s;
   button.disabled = true;
+  torchEnabled.disabled = true;
 
   try {
     let stream = await navigator.mediaDevices.getUserMedia({
@@ -607,8 +736,8 @@ stream = await navigator.mediaDevices.getUserMedia({
     video.srcObject = stream;
 
     s.timer = setTimeout(() => {
-      if (active === s) stop("Measurement timed out.");
-    }, 40000);
+      if (active === s) stopAndExport(s, "Measurement timed out. Try again.");
+    }, SESSION_TIMEOUT_MS);
 
     await video.play();
 
@@ -635,11 +764,10 @@ cameraInfo.textContent =
   "Active camera: " + track.label +
   "\n\nAvailable cameras:\n" +
   cameras.map(d => d.label).join("\n");
-    await track.applyConstraints({
-      advanced: [{ torch: true }]
-    });
+    const torchInfo = await configureTorch(track, s);
 
     if (active !== s) return;
+    cameraInfo.textContent += "\n" + torchInfo;
 
     button.textContent = "Stop Measurement";
     button.disabled = false;
@@ -649,7 +777,7 @@ cameraInfo.textContent =
     schedule(s);
 
   } catch (error) {
-    if (active === s) stop(error.message);
+    if (active === s) stopAndExport(s, error.message);
   }
 };
 
