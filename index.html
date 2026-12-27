@@ -52,9 +52,9 @@ small { color: #aaa; }
 <div id="bpm">--</div>
 <div>BPM</div>
 
-<label id="torchControl"><input id="torchEnabled" type="checkbox" checked> Flashlight</label>
+<label id="torchControl"><input id="torchEnabled" type="checkbox"> Flashlight</label>
 <button id="start">Start Measurement</button>
-<p><small>CSV diagnostic build v2 • contact control</small></p>
+<p><small>CSV diagnostic build v3 • adaptive contact</small></p>
 <button id="downloadDiagnostics" hidden>Download diagnostic CSV</button>
 
 <p id="status">
@@ -93,6 +93,11 @@ const CONTACT_STABLE_SECONDS = 0.65;
 const LOSS_CONFIRM_SECONDS = 0.12;
 const MOTION_LOOKBACK_SECONDS = 0.20;
 const SESSION_TIMEOUT_MS = 75000;
+const CONTACT_RED_ACQUIRE = 0.60;
+const CONTACT_RED_HOLD = 0.55;
+const CONTACT_GREEN_TORCH_MIN = 4;
+const CONTACT_GREEN_AMBIENT_ACQUIRE = 3.5;
+const CONTACT_GREEN_AMBIENT_HOLD = 3;
 let active = null;
 let lastDiagnostic = null;
 
@@ -112,7 +117,16 @@ function initSession(useTorch) {
 // with absolute floors to avoid amplifying noise in dark channels.
 function contactStep(s, f) {
   const { t, r, g, b } = f;
-  const basic = r > 50 && r > g * 1.1 && g > 4 && g < 250;
+  // Hysteresis: stronger optical evidence to acquire than to retain.
+  // Use the reported torch state when the browser exposes it.
+  const acquiring = s.phase === "waiting";
+  const torchOn = s.torchReported ?? s.torchRequested;
+  const redFraction = (r + g + b) ? r / (r + g + b) : 0;
+  const redMin = acquiring ? CONTACT_RED_ACQUIRE : CONTACT_RED_HOLD;
+  const greenMin = torchOn ? CONTACT_GREEN_TORCH_MIN :
+    acquiring ? CONTACT_GREEN_AMBIENT_ACQUIRE : CONTACT_GREEN_AMBIENT_HOLD;
+  const basic = r > 50 && r > 1.1 * g && g > greenMin &&
+    g < 250 && redFraction >= redMin;
   const h = s.motionHistory;
   const frameGap = h.length > 0 && t - h[h.length - 1].t > 0.25;
   while (h.length > 1 && h[1].t <= t - MOTION_LOOKBACK_SECONDS) h.shift();
@@ -177,6 +191,7 @@ function contactStep(s, f) {
 
   return {
     basic, suspect, motionScore, frameGap, event, lost,
+    redFraction, redMin, greenMin, thresholdMode: acquiring ? "acquire" : "hold",
     contactOK: !suspect,
     collect: !suspect && s.phase === "measurement"
   };
@@ -204,14 +219,20 @@ function makeDiagnosticCSV(s) {
     "row_type", "elapsed_s", "video_time_s", "phase",
     "red_mean", "green_mean", "blue_mean", "contact_ok",
     "green_resampled", "green_filtered", "metric", "value",
-    "basic_contact_ok", "motion_score", "attempt", "event", "sample_collected"
+    "basic_contact_ok", "motion_score", "attempt", "event", "sample_collected",
+    "red_fraction", "red_fraction_min", "green_min", "contact_threshold_mode"
   ]];
 
   const metric = (name, value) => {
-    rows.push(["summary", "", "", "", "", "", "", "", "", "", name, value ?? "", "", "", "", "", ""]);
+    rows.push(["summary", "", "", "", "", "", "", "", "", "", name, value ?? "", "", "", "", "", "", "", "", "", ""]);
   };
 
-  metric("schema_version", 2);
+  metric("schema_version", 3);
+  metric("red_fraction_acquire", CONTACT_RED_ACQUIRE);
+  metric("red_fraction_hold", CONTACT_RED_HOLD);
+  metric("green_min_torch", CONTACT_GREEN_TORCH_MIN);
+  metric("green_min_ambient_acquire", CONTACT_GREEN_AMBIENT_ACQUIRE);
+  metric("green_min_ambient_hold", CONTACT_GREEN_AMBIENT_HOLD);
   metric("result", s.result);
   metric("camera", s.cameraLabel);
   metric("torch_requested", s.torchRequested ? "on" : "off");
@@ -238,7 +259,8 @@ function makeDiagnosticCSV(s) {
     rows.push([
       "frame", f.t.toFixed(6), f.videoTime.toFixed(6),
       f.phase, f.r, f.g, f.b, f.contactOK ? 1 : 0, "", "", "", "",
-      f.basic ? 1 : 0, f.motionScore, f.attempt, f.event, f.collected ? 1 : 0
+      f.basic ? 1 : 0, f.motionScore, f.attempt, f.event, f.collected ? 1 : 0,
+      f.redFraction, f.redMin, f.greenMin, f.thresholdMode
     ]);
   }
 
@@ -248,7 +270,7 @@ function makeDiagnosticCSV(s) {
       rows.push([
         "analysis_sample", (analysis.start + i / FS).toFixed(6),
         "", "measurement", "", "", "", "", v, analysis.filtered?.[i] ?? "", "", "",
-        "", "", s.attempt, "", ""
+        "", "", s.attempt, "", "", "", "", "", ""
       ]);
     });
   }
@@ -618,6 +640,8 @@ function capture(now, s) {
       t: elapsed, videoTime: video.currentTime, phase: s.phase,
       r, g, b, contactOK: contact.contactOK,
       basic: contact.basic, motionScore: contact.motionScore,
+      redFraction: contact.redFraction, redMin: contact.redMin,
+      greenMin: contact.greenMin, thresholdMode: contact.thresholdMode,
       attempt: s.attempt, event: contact.event, collected: contact.collect
     });
 
@@ -641,7 +665,7 @@ function capture(now, s) {
       s.contactIndicator.textContent = "Checking stable contact...";
     } else {
       s.contactIndicator.style.color = "#22c55e";
-      s.contactIndicator.textContent = "Good contact";
+      s.contactIndicator.textContent = "Good optical contact";
     }
 
     if (contact.collect) {
