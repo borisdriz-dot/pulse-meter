@@ -3,8 +3,8 @@
 (() => {
   const label = document.getElementById("offlineStatus");
   const scope = new URL("./", document.baseURI).href;
-  const cacheName = "pulse-meter-shell:" + scope + ":v1";
-  const assets = ["index.html", "manifest.webmanifest", "pwa.js",
+  const cacheName = "pulse-meter-shell:" + scope + ":v2";
+  const assets = ["index.html", "manifest.webmanifest", "pwa.js?v=2",
     "icon-180.png", "icon-192.png", "icon-512.png"].map(name => new URL(name, scope).href);
   if (!("serviceWorker" in navigator) || !("caches" in window)) {
     label.textContent = "Offline mode unavailable in this browser";
@@ -21,7 +21,7 @@
       const cache = await caches.open(cacheName);
       const matches = await Promise.all(assets.map(asset => cache.match(asset)));
       if (matches.every(Boolean)) {
-        label.textContent = navigator.onLine ? "Offline ready • PWA v1" : "Offline mode • PWA v1";
+        label.textContent = navigator.onLine ? "Offline ready • PWA v2" : "Offline mode • PWA v2";
         label.style.color = "#22c55e";
         return true;
       }

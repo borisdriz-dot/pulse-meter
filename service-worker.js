@@ -3,11 +3,11 @@
 // Scope all cache keys and requests to this project, not other GitHub Pages sites.
 const SCOPE = self.registration.scope;
 const PREFIX = "pulse-meter-shell:" + SCOPE + ":";
-const CACHE = PREFIX + "v1";
+const CACHE = PREFIX + "v2";
 const url = name => new URL(name, SCOPE).href;
 const INDEX = url("index.html");
 const ASSETS = [
-  INDEX, url("manifest.webmanifest"), url("pwa.js"),
+  INDEX, url("manifest.webmanifest"), url("pwa.js?v=2"),
   url("icon-180.png"), url("icon-192.png"), url("icon-512.png")
 ];
 
