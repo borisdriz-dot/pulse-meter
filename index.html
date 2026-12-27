@@ -54,12 +54,13 @@ button:disabled { opacity: .6; cursor: default; }
 #torchEnabled { width: 21px; height: 21px; margin: 0; accent-color: #e53935; }
 #contactIndicator {
   font-weight: 600;
-  font-size: 16px;
+  font-size: 22px;
   color: #aaa;
   margin: 16px 0 4px;
-  min-height: 20px;
+  min-height: 29px;
+  line-height: 1.3;
 }
-#status { font-size: 15px; color: #ddd; min-height: 38px; margin: 6px 0 12px; line-height: 1.35; }
+#status { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; color: #ddd; min-height: 59px; margin: 6px 0 12px; line-height: 1.35; }
 #signalView { display: grid; grid-template-columns: minmax(0, 1fr) 108px; gap: 10px; align-items: stretch; }
 canvas {
   width: 100%;
@@ -810,6 +811,6 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) stop("Measurement stopped.");
 });
 </script>
-<script src="./pwa.js?v=2" defer></script>
+<script src="./pwa.js?v=3" defer></script>
 </body>
 </html>
