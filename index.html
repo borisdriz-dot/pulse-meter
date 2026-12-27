@@ -3,6 +3,12 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#111111">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="apple-touch-icon" href="./icon-180.png">
+<link rel="icon" type="image/png" href="./icon-192.png">
 <title>Pulse Meter v1.0</title>
 <style>
 body {
@@ -55,6 +61,7 @@ small { color: #aaa; }
 <label id="torchControl"><input id="torchEnabled" type="checkbox"> Flashlight</label>
 <button id="start">Start Measurement</button>
 <p><small>CSV diagnostic build v3 • adaptive contact</small></p>
+<p><small id="offlineStatus" role="status" aria-live="polite">Preparing offline mode…</small></p>
 <button id="downloadDiagnostics" hidden>Download diagnostic CSV</button>
 
 <p id="status">
@@ -813,5 +820,6 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) stop("Measurement stopped.");
 });
 </script>
+<script src="./pwa.js" defer></script>
 </body>
 </html>
