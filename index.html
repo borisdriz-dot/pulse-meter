@@ -51,6 +51,8 @@ small { color: #aaa; }
 <div>BPM</div>
 
 <button id="start">Start Measurement</button>
+<p><small>CSV diagnostic build v1</small></p>
+<button id="downloadDiagnostics" hidden>Download diagnostic CSV</button>
 
 <p id="status">
   Place your fingertip over the rear camera and flash.
@@ -67,6 +69,7 @@ const button = document.getElementById("start");
 const video = document.getElementById("video");
 const status = document.getElementById("status");
 const bpmDisplay = document.getElementById("bpm");
+const downloadDiagnostics = document.getElementById("downloadDiagnostics");
 
 const graph = document.getElementById("graph");
 const ctx = graph.getContext("2d");
@@ -81,6 +84,67 @@ const sc = sensor.getContext("2d", {
 
 const FS = 20;
 let active = null;
+let lastDiagnostic = null;
+
+// Export numerical camera averages only, never images or video.
+function makeDiagnosticCSV(s) {
+  const rows = [[
+    "row_type", "elapsed_s", "video_time_s", "phase",
+    "red_mean", "green_mean", "blue_mean", "contact_ok",
+    "green_resampled", "green_filtered", "metric", "value"
+  ]];
+
+  const metric = (name, value) => {
+    rows.push(["summary", "", "", "", "", "", "", "", "", "", name, value ?? ""]);
+  };
+
+  metric("schema_version", 1);
+  metric("result", s.result);
+  metric("camera", s.cameraLabel);
+  metric("analysis_sample_rate_hz", FS);
+  metric("captured_frames", s.diagFrames.length);
+  metric("measurement_frames", s.samples.length);
+  metric("contact_percent", s.samples.length ? 100 * s.good / s.samples.length : "");
+  metric("actual_fps", s.samples.length > 1 ?
+    (s.samples.length - 1) / (s.samples[s.samples.length - 1].t - s.samples[0].t) : "");
+
+  for (const [name, value] of Object.entries(s.analysis?.metrics ?? {})) {
+    metric(name, value);
+  }
+
+  for (const f of s.diagFrames) {
+    rows.push([
+      "frame", f.t.toFixed(6), f.videoTime.toFixed(6),
+      f.phase, f.r, f.g, f.b, f.contactOK ? 1 : 0, "", "", "", ""
+    ]);
+  }
+
+  const analysis = s.analysis;
+  if (analysis) {
+    analysis.values.forEach((v, i) => {
+      rows.push([
+        "analysis_sample", (analysis.start + i / FS).toFixed(6),
+        "", "measurement", "", "", "", "", v, analysis.filtered?.[i] ?? "", "", ""
+      ]);
+    });
+  }
+
+  const escapeCell = value => '"' + String(value ?? "").replace(/"/g, '""') + '"';
+  return rows.map(row => row.map(escapeCell).join(",")).join("\r\n") + "\r\n";
+}
+
+downloadDiagnostics.onclick = () => {
+  if (!lastDiagnostic) return;
+  const csv = makeDiagnosticCSV(lastDiagnostic);
+  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "pulse-meter-" + lastDiagnostic.finishedAt + ".csv";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+};
 
 function mean(x) {
   return x.reduce((a, b) => a + b, 0) / x.length;
@@ -202,6 +266,19 @@ s.contactIndicator?.remove();
 }
 
 function finish(s) {
+  try {
+    analyze(s);
+  } catch (error) {
+    stop("Analysis error: " + error.message);
+  } finally {
+    s.result = status.textContent.split("\n")[0];
+    s.finishedAt = new Date().toISOString().replace(/[:.]/g, "-");
+    lastDiagnostic = s;
+    downloadDiagnostics.hidden = false;
+  }
+}
+
+function analyze(s) {
   const samples = s.samples;
 
   stop("Analyzing signal...");
@@ -251,12 +328,15 @@ function finish(s) {
     values.push(a.g + f * (b.g - a.g));
   }
 
+  s.analysis = { start, values, metrics: {} };
+
   if (values.length < 360) {
     status.textContent = "Not enough data. Try again.";
     return;
   }
 
   const p = filter(values);
+  s.analysis.filtered = p;
 
   const amplitude = Math.sqrt(
     mean(p.map(v => v*v))
@@ -287,6 +367,19 @@ function finish(s) {
     Math.abs(a.bpm-b.bpm) <= 8 &&
     Math.abs(a.bpm-c.bpm) <= 8 &&
     corr >= 0.5;
+
+  s.analysis.metrics = {
+    accepted: valid ? 1 : 0,
+    amplitude,
+    signal_quality: a.score,
+    first_half_quality: b.score,
+    second_half_quality: c.score,
+    candidate_bpm: a.bpm,
+    first_half_bpm: b.bpm,
+    second_half_bpm: c.bpm,
+    correlation: corr,
+    lag_samples: lag
+  };
 
  if (valid) {
   bpmDisplay.textContent = a.bpm;
@@ -332,6 +425,7 @@ status.textContent +=
     }
 
     const qc = xy / Math.sqrt(xx * yy);
+    s.analysis.metrics["segment_" + (q + 1) + "_correlation"] = qc;
 
     status.textContent +=
       "\nSegment " + (q + 1) + ": " + qc.toFixed(3);
@@ -372,18 +466,27 @@ function capture(now, s) {
 
     const data = sc.getImageData(0, 0, 24, 24).data;
 
-    let r = 0, g = 0;
+    let r = 0, g = 0, b = 0;
 
     for (let i = 0; i < data.length; i += 4) {
       r += data[i];
       g += data[i+1];
+      b += data[i+2];
     }
 
     r /= 576;
     g /= 576;
+    b /= 576;
 const contactOK =
   r > 50 && r > g * 1.1 &&
   g > 4 && g < 250;
+
+    s.diagFrames.push({
+      t: elapsed,
+      videoTime: video.currentTime,
+      phase: elapsed < 8 ? "warmup" : "measurement",
+      r, g, b, contactOK
+    });
 
 s.contactWindow ??= [];
 s.contactWindow.push({ t: elapsed, ok: contactOK });
@@ -449,10 +552,13 @@ button.onclick = async () => {
   }
 
   bpmDisplay.textContent = "--";
+  lastDiagnostic = null;
+  downloadDiagnostics.hidden = true;
   drawGraph([]);
 
   const s = {
     samples: [],
+    diagFrames: [],
     good: 0,
     lastDraw: 0,
     lastFrame: -1
@@ -509,6 +615,7 @@ stream = await navigator.mediaDevices.getUserMedia({
     if (active !== s) return;
 
     const track = stream.getVideoTracks()[0];
+    s.cameraLabel = track.label;
 const devices = await navigator.mediaDevices.enumerateDevices();
 
 const cameras = devices.filter(
